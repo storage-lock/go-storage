@@ -1,21 +1,29 @@
 name: Go package
 
-on: [ push ]
+on:
+  push:
+  pull_request:
 
 jobs:
   build:
-
     runs-on: ubuntu-latest
+    env:
+      GOPROXY: https://proxy.golang.org,direct
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v5
         with:
-          go-version: '1.19'
+          # 以 go.mod 的 go 指令为准，避免 CI 与代码要求脱节
+          # （此处曾固定 1.19，而 go.mod 是 1.23，导致每次构建都失败）。
+          go-version-file: go.mod
 
       - name: Build
-        run: go build -v ./...
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
 
       - name: Test
-        run: go test -v ./...
+        run: go test ./...
