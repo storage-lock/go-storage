@@ -48,5 +48,7 @@ type ConnectionManager[Connection any] interface {
 
 	// Shutdown 把整个连接管理器关闭掉，彻底不用了，Storage Lock并不会调用这个方法，你应该在你的系统退出的时候调用此方法释放整个连接管理器使用到的资源
 	// ⚠️ 不保证与并发的 Lock/Unlock 安全，调用方须确保无并发操作在途（见接口文档职责边界第4条）。
+	// Shutdown 之后 Take 应返回 ErrConnectionManagerShutdown，而不是交出已关闭的底层资源；
+	// Shutdown 可以重复调用，之后不会再把管理器"复活"（不会重新 Open）。
 	Shutdown(ctx context.Context) error
 }

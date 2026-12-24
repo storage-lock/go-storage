@@ -141,7 +141,14 @@ func (x *LockInformation) HasWaiter(owner, mode string) bool {
 }
 
 // LockInformationFromJsonString 从JSON字符串反序列化锁的信息
+//
+// 空字符串返回 (nil, ErrEmptyLockInformation)：存在但内容为空的记录无法当作锁信息使用，
+// 与"不存在"一样不能被上层信任。显式的 JSON "null" 返回 (nil, nil) ——
+// 调用方把 nil 当作记录不存在，这是既有的约定。
 func LockInformationFromJsonString(jsonString string) (*LockInformation, error) {
+	if jsonString == "" {
+		return nil, ErrEmptyLockInformation
+	}
 	r := &LockInformation{}
 	err := json.Unmarshal([]byte(jsonString), r)
 	if err != nil {
@@ -155,11 +162,17 @@ func LockInformationFromJsonString(jsonString string) (*LockInformation, error) 
 }
 
 // ToJsonString 把当前锁的信息序列化为JSON字符串以便存储到数据库
-// 注意：此方法忽略序列化错误，如果 LockInformation 包含无法序列化的字段，将返回空字符串。
-// 如需错误处理，请使用 ToJsonStringE。
+//
+// 序列化失败（例如 Extra 里放了无法编码的值、时间字段损坏）时返回空字符串。
+// 空字符串一旦被写进存储，上层会把它当成"记录不存在/已释放"的墓碑，等于静默丢锁状态，
+// 所以写路径不应该用这个方法 —— 请用 ToJsonStringE 处理错误。保留这个方法是为了
+// 兼容既有的简单调用方与日志输出。
 func (x *LockInformation) ToJsonString() string {
-	marshal, _ := json.Marshal(x)
-	return string(marshal)
+	marshal, err := x.ToJsonStringE()
+	if err != nil {
+		return ""
+	}
+	return marshal
 }
 
 // ToJsonStringE 把当前锁的信息序列化为JSON字符串，返回 error

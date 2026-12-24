@@ -6,36 +6,30 @@ import (
 	"sync"
 )
 
+// ErrConnectionManagerShutdown 表示连接管理器已经 Shutdown，不再提供连接。
+var ErrConnectionManagerShutdown = errString("connection manager has been shut down")
+
 // DsnConnectionManager 从DSN维持数据库连接，用于只有一个DSN的情况下创建连接管理器
 type DsnConnectionManager struct {
-
-	// TODO 2023-8-4 01:39:41 这几个字段单独抽取为一个ConnectionManager
-	//// 主机的名字
-	//Host string
-	//
-	//// 主机的端口
-	//Port uint
-	//
-	//// 用户名
-	//User string
-	//
-	//// 密码
-	//Passwd string
-
 	driverName string
 
 	// DSN
-	// "root:123456@tcp(127.0.0.1:4000)/test?charset=utf8mb4"
+	// "root:123456@tcp(127.0.0.1:3306)/test?charset=utf8mb4"
 	DSN string
 
 	// 初始化好的数据库实例
 	db *sql.DB
 
-	// initMu 保护下面的初始化状态。原实现用 sync.Once，但 Once 一旦执行（哪怕失败）就不再重试，
-	// 导致 sql.Open 首次失败后整个 ConnectionManager 永久不可用（漏洞4/liveness）。
-	// 改为 mutex + initialized 标志：成功后缓存 db 不再重复 Open；失败不缓存 err，下次 Take 可重试。
+	// initMu 保护下面的初始化与关闭状态。原实现用 sync.Once，但 Once 一旦执行（哪怕失败）
+	// 就不再重试，导致 sql.Open 首次失败后整个 ConnectionManager 永久不可用（漏洞4/liveness）。
+	// 改为 mutex + initialized 标志：成功后缓存 db 不再重复 Open；失败不缓存 err，可重试。
+	//
+	// shutdown 置位后 Take 直接返回 ErrConnectionManagerShutdown，而不是交出一个已经
+	// 关闭的 *sql.DB（对已关闭的 db 做查询会得到 "sql: database is closed"，
+	// 调用方难以区分"服务正在退出"和"存储真的坏了"）。
 	initMu      sync.Mutex
 	initialized bool
+	shutdown    bool
 }
 
 var _ ConnectionManager[*sql.DB] = &DsnConnectionManager{}
@@ -46,16 +40,6 @@ func NewDsnConnectionManager(driverName, dsn string) *DsnConnectionManager {
 		DSN:        dsn,
 	}
 }
-
-//// NewSQLStorageConnectionGetter 从服务器属性创建数据库连接
-//func NewSQLStorageConnectionGetter(host string, port uint, user, passwd string) *DsnConnectionManager {
-//	return &DsnConnectionManager{
-//		Host:   host,
-//		Port:   port,
-//		User:   user,
-//		Passwd: passwd,
-//	}
-//}
 
 const DSNConnectionManagerName = "dsn-connection-manager"
 
@@ -69,9 +53,14 @@ func (x *DsnConnectionManager) Name() string {
 // 无法重试（对 DNS 抖动/网络瞬断等临时性故障不友好，liveness 问题，不破互斥性——拿不到 db
 // 则 CAS 根本无法发起）。改为 mutex + initialized 标志：成功后缓存 db 不再重复 Open；
 // 失败不缓存 err，下次 Take 可重试。
+//
+// Shutdown 之后 Take 返回 ErrConnectionManagerShutdown，不会交出已关闭的连接。
 func (x *DsnConnectionManager) Take(ctx context.Context) (*sql.DB, error) {
 	x.initMu.Lock()
 	defer x.initMu.Unlock()
+	if x.shutdown {
+		return nil, ErrConnectionManagerShutdown
+	}
 	if x.initialized {
 		return x.db, nil
 	}
@@ -90,10 +79,14 @@ func (x *DsnConnectionManager) Return(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+// Shutdown 关闭底层连接池，并把管理器标记为已关闭（之后的 Take 会失败）。
+// 与 ConnectionManager 的职责边界一致：调用方须确保没有并发的 Lock/Unlock 在途。
 func (x *DsnConnectionManager) Shutdown(ctx context.Context) error {
-	// 在连接池被关闭的时候需要把当前持有的连接关闭掉
 	x.initMu.Lock()
+	x.shutdown = true
 	db := x.db
+	x.initialized = false
+	x.db = nil
 	x.initMu.Unlock()
 	if db != nil {
 		return db.Close()

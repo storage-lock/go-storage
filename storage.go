@@ -83,7 +83,9 @@ const (
 // 所有写操作（CreateWithVersion、UpdateWithVersion、DeleteWithVersion）必须是原子的：
 //   - 检查条件（版本号/唯一性）和执行操作必须在同一次存储访问中完成
 //   - 不允许"先读取检查再操作"的 Check-Then-Act 模式，因为两步之间存在竞态条件
-//   - 不支持此能力的存储（如文件系统、对象存储）无法保证锁的互斥性
+//   - 底层介质本身没有条件写（如只有无条件 PUT 的旧对象存储、纯追加日志）时才不能声明此能力；
+//     文件系统（rename/O_EXCL/CAS 系统调用）、支持条件 PUT 的对象存储、单主 SQL、单实例 Redis、
+//     支持 LWT 的 Cassandra 等都可以满足，关键是"同一 key 的并发条件写全局只成功一个"。
 //
 // 2. 可靠的时间源
 //
@@ -128,24 +130,30 @@ type Storage interface {
 	// UpdateWithVersion 如果存储的是指定版本的话，则将其更新
 	// ⚠️ 必要条件：此操作必须是原子的 CAS 操作，检查版本号和更新必须在同一次存储访问中完成
 	// 不允许先 Get 再 Update 的 Check-Then-Act 模式
+	// 记录不存在时返回 ErrVersionMiss（不是 ErrLockNotFound）：对条件写而言
+	// "记录不在了"与"版本不匹配"是同一件事——期望的前提已不成立，调用方应重试。
 	// Params:
 	//     lockId 表示锁的ID
-	//     exceptedValue 仅当老的值为这个时才进行更新
-	//     newValue 更新为的新的值
+	//     exceptedVersion 仅当存储中的当前版本是这个时才进行更新
+	//     newVersion 更新为的新版本号（由调用方用 storage 时间源推进，必须递增）
+	//     lockInformation 更新后的完整锁信息，需与 newVersion 一致
 	// Returns:
-	//    error: 如果是版本不匹配，则返回错误 ErrVersionMiss，如果是其它类型的错误，依据情况自行返回
+	//    error: 如果是版本不匹配（含记录不存在），则返回错误 ErrVersionMiss，如果是其它类型的错误，依据情况自行返回
 	UpdateWithVersion(ctx context.Context, lockId string, exceptedVersion, newVersion Version, lockInformation *LockInformation) error
 
 	// CreateWithVersion 尝试将锁的信息插入到存储介质中，返回是否插入成功，底层存储的时候应该将锁的ID作为唯一ID，不能重复存储
 	// 也就是说这个方法仅在锁不存在的时候才能执行成功，其它情况应该插入失败返回对应的错误
 	// ⚠️ 必要条件：lockId 的唯一性检查必须是原子的，不能先查询是否存在再插入
+	// 记录已存在时返回 ErrLockAlreadyExists；其它故障原样返回。
+	// version 必须大于 0：版本 0 是"不存在"的哨兵值（见 CASOp），
+	// 存下一个版本为 0 的记录会让 Get 与上层误以为"记录不存在"。
 	// Params:
 	//     ctx:
 	//     lockId:
-	//     version:
+	//     version: 新记录的初始版本号，必须大于 0
 	//     lockInformation:
 	// Returns:
-	//     error:
+	//     error: 已存在时 ErrLockAlreadyExists
 	CreateWithVersion(ctx context.Context, lockId string, version Version, lockInformation *LockInformation) error
 
 	// DeleteWithVersion 如果锁的当前版本是期望的版本，则将其删除
@@ -154,13 +162,23 @@ type Storage interface {
 	//
 	DeleteWithVersion(ctx context.Context, lockId string, exceptedVersion Version, lockInformation *LockInformation) error
 
-	// Get 获取锁之前存储的值，如果没有的话则返回空字符串，如果发生了错误则返回对应的错误信息，如果正常返回则是LockInformation的JSON字符串
+	// Get 获取锁之前存储的值。正常返回时是 LockInformation 的 JSON 字符串。
+	//
+	// 记录不存在时必须返回 ErrLockNotFound —— 不要返回 ("", nil)。
+	// 空字符串无法区分"不存在""存在但内容为空""后端映射错误"三种情况，上层会把
+	// 不存在的记录当成"已释放的空壳"或直接对 nil 解引用。历史上这条注释写的是
+	// "没有的话则返回空字符串"，与实际实现不符（53 个后端里没有一个是这样做的）。
+	// 上层为兼容旧实现，仍把 ("", nil) 当作不存在处理，但这只是过渡，不是契约。
+	//
+	// 存储故障（网络、权限、服务端错误）必须原样返回，绝不能翻译成 ErrLockNotFound ——
+	// 上层会把"不存在"当成可以抢占，把故障当成不存在就会破坏互斥。远程代理层
+	// （go-remote-storage）的错误映射有专门的回归测试守着这一点。
 	// Params:
 	//     ctx: 用来做超时控制之类的
 	//     lockId: 要查询的锁的ID
 	// Returns:
-	//    string:
-	//    error:
+	//    string: LockInformation 的 JSON 字符串
+	//    error: 不存在时 ErrLockNotFound；其它故障原样返回
 	Get(ctx context.Context, lockId string) (string, error)
 
 	// TimeProvider 分布式锁的话时间必须使用统一的时间，这个时间推荐是以Storage的时间为准，Storage要能够提供时间查询的功能
@@ -182,6 +200,14 @@ type Storage interface {
 
 	// List 列出当前的Storage所持有的所有的锁的信息，因为数量可能会比较多，所以这里使用了一个迭代器模式
 	// 虽然实际上可能用channel会更Golang一些，但是迭代器会比较易于实现并能够绑定一些内置的方法便于操作
+	//
+	// 实现指引（早期 SQL 实现踩过的坑，现在已经修好，但新实现仍要注意）：
+	//   - rows 中途出错（连接断开、扫描失败）必须通过 Err()/ValueE() 暴露出来，
+	//     不能被当成"正常遍历结束"而静默丢记录 —— 清理（Sweep）与查询都依赖 List
+	//     的完整性。
+	//   - 单条记录反序列化失败不应中断整轮列出，跳过该条并继续，同时把错误记在
+	//     迭代器的 Err() 里。
+	//   - 遍历完（或提前关闭）必须释放底层资源（rows、游标）。
 	// Params:
 	//     ctx: 用来做超时控制之类的
 	// Returns:
@@ -203,6 +229,15 @@ type CASOp struct {
 // 全部条件成立才一起生效；任一条件不成立则一个 key 都不改。
 // 只有同时声明 CapabilityAtomicBatch 的实现才能被上层当成跨 key 原子锁的后端。
 // 不实现本接口的存储仍然是合法的单 key 锁后端。
+//
+// CompareAndSwapBatch 的约定：
+//   - 任一 op 的前提不成立：返回 ErrVersionMiss（期望版本未命中）或
+//     ErrLockAlreadyExists（期望不存在但已存在），且一个 key 都没有被写。
+//   - 参数本身非法（空 LockID、Information 为 nil、NewVersion 为 0、重复 LockID）：
+//     返回参数错误，同样一个 key 都不写。NewVersion 为 0 非法是硬约束 ——
+//     版本 0 是"不存在"哨兵，写进去会让后续 Get 误判。
+//   - 空 ops：为空操作，返回 nil。
+//   - 存储故障：原样返回。
 type AtomicBatchStorage interface {
 	Storage
 	CompareAndSwapBatch(ctx context.Context, ops []CASOp) error
