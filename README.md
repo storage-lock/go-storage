@@ -96,7 +96,8 @@ type Storage interface {
 	//
 	DeleteWithVersion(ctx context.Context, lockId string, exceptedVersion Version, lockInformation *LockInformation) error
 
-	// Get 获取锁之前存储的值，如果没有的话则返回空字符串，如果发生了错误则返回对应的错误信息，如果正常返回则是LockInformation的JSON字符串
+	// Get 获取锁之前存储的值，正常返回时是 LockInformation 的 JSON 字符串。
+	// 记录不存在时必须返回 ErrLockNotFound（不是空字符串）；存储故障原样返回。
 	// Params:
 	//     ctx: 用来做超时控制之类的
 	//     lockId: 要查询的锁的ID
