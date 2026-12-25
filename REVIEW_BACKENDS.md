@@ -257,11 +257,15 @@ Cassandra 的 `WRITETIME` 是写入时间戳不是当前时间）。**本轮不�
 1. 每个后端 `Capabilities()` 注释写明"本机时间代偿；跨机部署须注入 NTP"；
 2. 补齐所有后端的注入点（`etcd`/`ledisdb` 本轮新增，其余本来就有；
    逐仓核对 `SetTimeProvider` 存在于 s3/oss/obs/bos/cassandra/dynamodb/zookeeper/rocksdb 的 options）；
-3. 记录另一个事实：**9 个 locks 封装硬编码注入 `&XxxStorage.LocalTimeProvider{}`**
-   （`go-s3-locks/global_client.go:47` + `global_endpoint.go:56`、`go-oss-locks` 两处、
-   `go-obs-locks` 两处、`go-bos-locks:55`、`go-cassandra-locks:56`、`go-dynamodb-locks:59`），
-   等于在封装层把"本机时间"包装成"已满足必要条件的可靠时间"——便利封装的调用方
-   **没有机会注入 NTP**。这是 T4（工厂与 locks 封装一致性）的头号待修项，本轮只记录。
+3. ~~9 个 locks 封装硬编码注入 `&XxxStorage.LocalTimeProvider{}`~~ **已在 T4 修复**。
+   这 9 处（`go-s3-locks` 两处、`go-oss-locks` 两处、`go-obs-locks` 两处、
+   `go-bos-locks`、`go-cassandra-locks`、`go-dynamodb-locks`）此前把"本机时间"写死进工厂
+   构造函数，调用方无法注入 NTP。修复方式：改为包级可替换默认时间源
+   （`currentTimeProvider`/`SetDefaultTimeProvider`，默认仍为本机时间以保持向后兼容），
+   并新增 `*WithStorageOptions` 入口允许按工厂实例显式指定时间源与 KeyPrefix/Region。
+   T4 一并补齐的还有 `etcd`/`zookeeper`/`mongodb`/`memcache`/`sqldb` 五个仓
+   （memcache 因 storage 缺省是公共 NTP，包级默认改为注入本机时间）。逐仓结论见
+   [`REVIEW_FACTORY_AND_LOCKS.md`](REVIEW_FACTORY_AND_LOCKS.md)。
 
 `CapabilityReliableTime` 的替代语义（`go-storage/capability.go`）是"可被外部 TimeProvider
 替代"，而不是"Storage 自己一定有时钟"。所以严格说这些后端声明 RT 是"**声明了一个需要
@@ -481,9 +485,12 @@ with_atomic_delete 12  with_atomic_batch ['go-memory-storage']  without_watch ['
 
 | 项 | 归属 | 说明 |
 |----|------|------|
-| 9 个 locks 封装硬编码 `LocalTimeProvider` | T4 | 封装层把本机时间包装成"可靠时间"，调用方无法注入 NTP（§3 A1 第 3 点） |
-| Create 冲突错误码不统一（`ErrLockAlreadyExists` vs `ErrVersionMiss`） | T4 | mysql/mariadb/oracle/db2/dameng/oceanbase/percona/sqlserver/sybase/teradata/firebird/access → `AlreadyExists`；postgresql/snowflake → `VersionMiss`。已确认对 `Lock()`/`TryLock` 无互斥影响（核心层两者都当可重试，`storage_lock_lock.go:67/116`），但语义口径应统一 |
+| 9 个 locks 封装硬编码 `LocalTimeProvider` | **已完成（T4）** | 改为包级 `SetDefaultTimeProvider` + `*WithStorageOptions` 入口，调用方可注入 NTP 或按实例覆盖；另补 etcd/zookeeper/mongodb/memcache/sqldb 五仓（§3 A1 第 3 点，详见 `REVIEW_FACTORY_AND_LOCKS.md`） |
+| Create 冲突错误码不统一（`ErrLockAlreadyExists` vs `ErrVersionMiss`） | **已完成（T4）** | postgresql（`postgresql_storage.go:113`）与 snowflake（`snowflake_storage.go:39`）已把唯一键冲突归一为 `ErrLockAlreadyExists`，与 mysql/oracle/db2 等口径一致；基类 `affected == 0 → ErrLockAlreadyExists` 覆盖 MERGE 写法。对 `Lock()`/`TryLock` 本无互斥影响（核心层两者都当可重试），现语义亦统一 |
 | List 迭代器无法携带错误（P2） | T5 | 见 §3 P2；跨 53 后端 + 4 调用方的 API 变更 |
-| Watch 原生/轮询措辞 | 已完成 | `CURRENT_CAPABILITIES.md` 已改；两处后端注释（postgresql/mongodb）留待随 T4 一起改（改注释无行为风险，但同文件已改时要重新验证，故排后） |
+| 工厂 `Shutdown` 是否关掉调用方传入的连接（三向不一致） | T5 | sqldb/方言仓/beego/sqlx/gorp/etcd/zk/mongo/redis/leveldb **会关**；gorm/xorm 是**空实现**（漏释放）。`ShutdownAllFactories` 后不能拿同一个 db/client 复用。详见 `REVIEW_FACTORY_AND_LOCKS.md` §3.2 |
+| 23 个封装仓导出句柄入口的 nil 校验 | **已修复（T4）** | 此前 `GetXxxLockFactoryByClient(ctx, nil)` 把 nil 交给 BeanFactory，初始化时 nil 解引用 panic；现已全部入口即返回错误，带 `zz_t4_nil_test.go` / `zz_t4_storage_options_test.go` 回归（删守卫即 FAIL 已手工验证） |
+| 8 个封装仓缺 Storage 选项透传入口 | **已修复（T4）** | s3/obs/oss/bos/cassandra/dynamodb/redis/leveldb 此前无法按工厂实例指定 KeyPrefix/Region/TableName 或显式覆盖时间源；现已补 `*WithStorageOptions` |
+| Watch 原生/轮询措辞 | **已完成（T4）** | `CURRENT_CAPABILITIES.md` 已改；两处后端注释也已改（`postgresql_storage.go:65`、`mongodb_storage.go:111` 均改为"轮询降级并说明为何不用 LISTEN/NOTIFY / Change Streams"），随 `go-postgresql-storage`/`go-mongodb-storage` v0.1.2 发布 |
 | 真实介质语义验证（≥5 后端） | T5 | 本机可用：MySQL 13306、PG 55432、Redis 6379/26380、MongoDB 27017 + 框架已注册 6 个本地后端 |
 | `HealthCheckable` 未接线 | T5 | 见 `REVIEW_CONTRACTS.md` §六.3 |
