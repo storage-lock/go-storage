@@ -492,5 +492,5 @@ with_atomic_delete 12  with_atomic_batch ['go-memory-storage']  without_watch ['
 | 23 个封装仓导出句柄入口的 nil 校验 | **已修复（T4）** | 此前 `GetXxxLockFactoryByClient(ctx, nil)` 把 nil 交给 BeanFactory，初始化时 nil 解引用 panic；现已全部入口即返回错误，带 `zz_t4_nil_test.go` / `zz_t4_storage_options_test.go` 回归（删守卫即 FAIL 已手工验证） |
 | 8 个封装仓缺 Storage 选项透传入口 | **已修复（T4）** | s3/obs/oss/bos/cassandra/dynamodb/redis/leveldb 此前无法按工厂实例指定 KeyPrefix/Region/TableName 或显式覆盖时间源；现已补 `*WithStorageOptions` |
 | Watch 原生/轮询措辞 | **已完成（T4）** | `CURRENT_CAPABILITIES.md` 已改；两处后端注释也已改（`postgresql_storage.go:65`、`mongodb_storage.go:111` 均改为"轮询降级并说明为何不用 LISTEN/NOTIFY / Change Streams"），随 `go-postgresql-storage`/`go-mongodb-storage` v0.1.2 发布 |
-| 真实介质语义验证（≥5 后端） | T5 | 本机可用：MySQL 13306、PG 55432、Redis 6379/26380、MongoDB 27017 + 框架已注册 6 个本地后端 |
-| `HealthCheckable` 未接线 | T5 | 见 `REVIEW_CONTRACTS.md` §六.3 |
+| 真实介质语义验证（≥5 后端） | **已完成（T5）** | 2026-12-25 用独立容器（sl-sem：MySQL 8 / PostgreSQL 15 / Redis 7 / etcd 3.5 / MongoDB 7 / ZooKeeper 7.4 / memcached 1.6）+ LevelDB 跑 `go-storage-lock-test` 六套语义用例，**8 个后端 × 34 子用例 = 272 全 PASS**（含每后端四条命令的实测输出已记入证据）；memory/filesystem/sqlite3 由根模块 `TestLocalBackends` 覆盖。未覆盖：S3 族（无 minio 镜像）、Cassandra/DynamoDB/OSS/OBS/BOS/HDFS 系/RocksDB（需 librocksdb）/LedisDB（镜像已下线） |
+| `HealthCheckable` 未接线 | **已完成（T5）** | HTTP 服务端 `/health` 已接线（实现接口的后端探测失败回 503，未实现保持 200 + `health_storage=unsupported`）；53 个存储后端仍**未实现**该可选接口，属部署侧按需补（见 `REVIEW_CONTRACTS.md` §四） |

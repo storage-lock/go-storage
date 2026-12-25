@@ -225,7 +225,7 @@ redis/leveldb、s3/obs/oss 的 endpoint 入口）。
 | `ListLocks` / `CountLocks` | 包级函数 `(ctx, storage, prefix)` | `factory.Storage` | 可达 |
 | `Inspect` / `Waiters` / `Subscribe` / `Unsubscribe` / `WithLock` / `BeginLease` / `Renew` / `TTL` / `IsLocked` / `GetOwner` / `GetFencingToken` / `RLock` / `WLock` / `TryUpgrade` / `Downgrade` / `OwnedContext` | `*StorageLock` 方法 | 工厂的 `CreateLock` / `CreateLockWithOptions` 返回 `*StorageLock` | 全部可达 |
 | 指标 / 事件 | `events` 包，`StorageLockOptions` 的事件回调 | 锁选项 | 可达 |
-| `HealthCheckable` | 独立接口 | 各 storage 是否实现 | 与封装层无关；`REVIEW_CONTRACTS.md` §6.3 记为 T5 遗留 |
+| `HealthCheckable` | 独立接口 | 各 storage 是否实现 | 与封装层无关（HTTP 服务端 `/health` 已在 T5 接线，见 `REVIEW_CONTRACTS.md` §四）；53 个后端仍均未实现该可选接口 |
 
 结论：**没有任何一个新增能力被封装层挡住**。封装层能挡住的只有"构造 Storage 时能传什么参数"，
 已由第四节补齐。
@@ -280,6 +280,6 @@ postgresql/mongodb storage `v0.1.2`，全部已 push。
 |----|------|
 | 工厂 Shutdown 关连接的三向不一致 | §3.2 已记录。建议后续在 `ConnectionManager` 接口文档里明确"是否拥有连接所有权"，或在 locks 仓统一加 `KeepConnectionManager` 选项。改语义需单独一轮 |
 | gorm/xorm 的 ConnectionManager 是空实现 | 漏掉连接释放（`gorm_connection_manager.go:41` TODO）。与上一条同批处理 |
-| `HealthCheckable` 未接线 | 见 `REVIEW_CONTRACTS.md` §6.3 |
+| `HealthCheckable` 未接线 | **已解决（T5）**：HTTP 服务端已接线（见 `REVIEW_CONTRACTS.md` §四）；存储侧未实现属部署按需补 |
 | `List` 迭代器无法携带错误 | 见 `REVIEW_BACKENDS.md` §3 P2 |
-| 真实介质锁语义套件（≥5 后端） | 本机 MySQL 13306 / PG 55432 / Redis 6379、26380 / MongoDB 27017 |
+| 真实介质锁语义套件（≥5 后端） | **已完成（T5）**：8 个真实后端 × 34 子用例 272 全 PASS（MySQL/PG/Redis/etcd/MongoDB/ZooKeeper/memcached/LevelDB），明细见 `go-storage-lock/CURRENT_CAPABILITIES.md` 第七节 |

@@ -47,7 +47,7 @@
 | `PollingLockWatcher` | **已修（实现 + 文档）** | 修掉两处：(1) `pollPeriod <= 0` 直接传给 `time.NewTicker` 会 panic —— 一个监听器的参数错误会打死整个进程；(2) `storage == nil` 时 goroutine 里 nil 解引用。轮询期间"Get 失败/记录消失/内容损坏不推送"是**有意**语义，已写进文档（不能把故障变成"锁已释放"的假信号）。 |
 | `SqlRowsIterator` | **已修（实现）** | 原先 `Err()` 只返回 Scan/JSON 错误，**从不读 `rows.Err()`**：SQL 中途连接断/游标失效会被当成"正常遍历结束"，List 静默丢记录（清理与查询都受影响）。现在遍历结束时会检查 `rows.Err()` 并记到 `Err()`；实现 `iterator.ErrorableIterator`；一行坏数据由 `ValueE` 报告而遍历继续；新增 `Close()` 释放 rows。 |
 | `TimeProvider` | 合格 | 无缺陷。 |
-| `HealthCheckable` | 合格（待补接线） | 接口合理，但目前**没有调用方**接入（服务端健康端点没有用它）。已在能力清单记为已知限制，属 T5 范围。 |
+| `HealthCheckable` | 合格（**已接线**，2026-12-25） | HTTP 服务端 `/health` 已按类型断言接入：实现该接口的存储探测失败回 **503**（探针可据此摘实例），未实现时 200 + `health_storage=unsupported`，不会误摘。回归见 `storage-lock-http-api/admin/health_test.go`。**各存储实现尚未实现该可选接口**（53 个后端逐个核实无 `Health(ctx)`），这是刻意的：真正有效的探测器要看后端协议（ping / 轻量 SELECT），不能由抽象层伪造；部署需要存储级探测时按后端补实现即可，服务端已就绪。 |
 | `AtomicBatchStorage` / `ErrAtomicBatchUnsupported` | 合格 | 默认拒绝 + 明确"不得退回逐 key 加锁再宣称原子"。`ErrAtomicBatchUnsupported` 用 `errors.Is` 可识别。 |
 
 ## 五、锁信息与错误契约
@@ -66,4 +66,4 @@
    `replace` 并升级依赖 → 其余仓按依赖顺序更新，然后移除各自的临时 `replace`。
 2. 真实介质上的契约验证在 T3/T5 执行；语义套件（`go-storage-lock-test`）已加固
    "Get 缺失记录必须返回 ErrLockNotFound"的一致性断言。
-3. `HealthCheckable` 尚未接线；属 T5 的能力清单遗留项。
+3. `HealthCheckable` 已接线到 HTTP 服务端 `/health`（见 §四）；53 个存储后端均未实现该可选接口，属部署侧按需补实现，不再是服务端缺口。
